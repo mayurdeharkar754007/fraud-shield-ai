@@ -1,0 +1,17 @@
+pandas
+numpy
+scikit-learn
+matplotlib
+seaborn
+imbalanced-learn
+joblib
+google-genai
+python-dotenv
+fastapi
+uvicorn
+sqlalchemy
+psycopg2-binary
+shap
+websockets
+pytest
+httpx
