@@ -1,0 +1,373 @@
+{
+  "xgboost": {
+    "name": "XGBoost",
+    "accuracy": 0.9996,
+    "precision": 0.9733,
+    "recall": 0.7684,
+    "f1_score": 0.8588,
+    "mcc": 0.8646,
+    "auprc": 0.827,
+    "threshold": 0.8484,
+    "confusion_matrix": {
+      "tn": 56649,
+      "fp": 2,
+      "fn": 22,
+      "tp": 73
+    },
+    "best_params": {
+      "learning_rate": 0.1,
+      "max_depth": 6,
+      "n_estimators": 200
+    },
+    "training_time": "43.3s",
+    "is_primary": true
+  },
+  "random_forest": {
+    "name": "Random Forest",
+    "accuracy": 0.9985,
+    "precision": 0.5435,
+    "recall": 0.7895,
+    "f1_score": 0.6438,
+    "mcc": 0.6544,
+    "auprc": 0.7826,
+    "threshold": 0.5,
+    "confusion_matrix": {
+      "tn": 56588,
+      "fp": 63,
+      "fn": 20,
+      "tp": 75
+    },
+    "training_time": "27.2s",
+    "is_primary": false
+  },
+  "dataset": {
+    "raw_total_transactions": 284807,
+    "duplicates_removed": 1081,
+    "total_transactions": 283726,
+    "fraud_cases": 473,
+    "valid_transactions": 283253,
+    "fraud_percentage": 0.1667,
+    "features": 30,
+    "amount_fraud_rates": [
+      {
+        "bucket": "< $10",
+        "transactions": 99821,
+        "fraud_cases": 238,
+        "fraud_rate_pct": 0.2384
+      },
+      {
+        "bucket": "$10\u2013$100",
+        "transactions": 127506,
+        "fraud_cases": 110,
+        "fraud_rate_pct": 0.0863
+      },
+      {
+        "bucket": "$100\u2013$1,000",
+        "transactions": 53464,
+        "fraud_cases": 116,
+        "fraud_rate_pct": 0.217
+      },
+      {
+        "bucket": "$1,000+",
+        "transactions": 2935,
+        "fraud_cases": 9,
+        "fraud_rate_pct": 0.3066
+      }
+    ],
+    "hourly_volume": [
+      {
+        "hour": 0,
+        "label": "Hr 0",
+        "transactions": 3931,
+        "frauds": 2
+      },
+      {
+        "hour": 1,
+        "label": "Hr 1",
+        "transactions": 2213,
+        "frauds": 2
+      },
+      {
+        "hour": 2,
+        "label": "Hr 2",
+        "transactions": 1573,
+        "frauds": 21
+      },
+      {
+        "hour": 3,
+        "label": "Hr 3",
+        "transactions": 1818,
+        "frauds": 13
+      },
+      {
+        "hour": 4,
+        "label": "Hr 4",
+        "transactions": 1082,
+        "frauds": 6
+      },
+      {
+        "hour": 5,
+        "label": "Hr 5",
+        "transactions": 1679,
+        "frauds": 11
+      },
+      {
+        "hour": 6,
+        "label": "Hr 6",
+        "transactions": 1822,
+        "frauds": 3
+      },
+      {
+        "hour": 7,
+        "label": "Hr 7",
+        "transactions": 3366,
+        "frauds": 23
+      },
+      {
+        "hour": 8,
+        "label": "Hr 8",
+        "transactions": 5148,
+        "frauds": 5
+      },
+      {
+        "hour": 9,
+        "label": "Hr 9",
+        "transactions": 7841,
+        "frauds": 15
+      },
+      {
+        "hour": 10,
+        "label": "Hr 10",
+        "transactions": 8246,
+        "frauds": 2
+      },
+      {
+        "hour": 11,
+        "label": "Hr 11",
+        "transactions": 8474,
+        "frauds": 43
+      },
+      {
+        "hour": 12,
+        "label": "Hr 12",
+        "transactions": 7703,
+        "frauds": 9
+      },
+      {
+        "hour": 13,
+        "label": "Hr 13",
+        "transactions": 7565,
+        "frauds": 9
+      },
+      {
+        "hour": 14,
+        "label": "Hr 14",
+        "transactions": 8012,
+        "frauds": 13
+      },
+      {
+        "hour": 15,
+        "label": "Hr 15",
+        "transactions": 7807,
+        "frauds": 14
+      },
+      {
+        "hour": 16,
+        "label": "Hr 16",
+        "transactions": 7770,
+        "frauds": 14
+      },
+      {
+        "hour": 17,
+        "label": "Hr 17",
+        "transactions": 7874,
+        "frauds": 12
+      },
+      {
+        "hour": 18,
+        "label": "Hr 18",
+        "transactions": 8548,
+        "frauds": 10
+      },
+      {
+        "hour": 19,
+        "label": "Hr 19",
+        "transactions": 7945,
+        "frauds": 7
+      },
+      {
+        "hour": 20,
+        "label": "Hr 20",
+        "transactions": 8946,
+        "frauds": 8
+      },
+      {
+        "hour": 21,
+        "label": "Hr 21",
+        "transactions": 9875,
+        "frauds": 14
+      },
+      {
+        "hour": 22,
+        "label": "Hr 22",
+        "transactions": 8943,
+        "frauds": 3
+      },
+      {
+        "hour": 23,
+        "label": "Hr 23",
+        "transactions": 6055,
+        "frauds": 13
+      },
+      {
+        "hour": 24,
+        "label": "Hr 24",
+        "transactions": 3716,
+        "frauds": 4
+      },
+      {
+        "hour": 25,
+        "label": "Hr 25",
+        "transactions": 1995,
+        "frauds": 8
+      },
+      {
+        "hour": 26,
+        "label": "Hr 26",
+        "transactions": 1735,
+        "frauds": 27
+      },
+      {
+        "hour": 27,
+        "label": "Hr 27",
+        "transactions": 1669,
+        "frauds": 4
+      },
+      {
+        "hour": 28,
+        "label": "Hr 28",
+        "transactions": 1122,
+        "frauds": 17
+      },
+      {
+        "hour": 29,
+        "label": "Hr 29",
+        "transactions": 1309,
+        "frauds": 0
+      },
+      {
+        "hour": 30,
+        "label": "Hr 30",
+        "transactions": 2260,
+        "frauds": 6
+      },
+      {
+        "hour": 31,
+        "label": "Hr 31",
+        "transactions": 3867,
+        "frauds": 0
+      },
+      {
+        "hour": 32,
+        "label": "Hr 32",
+        "transactions": 5084,
+        "frauds": 4
+      },
+      {
+        "hour": 33,
+        "label": "Hr 33",
+        "transactions": 7926,
+        "frauds": 1
+      },
+      {
+        "hour": 34,
+        "label": "Hr 34",
+        "transactions": 8302,
+        "frauds": 6
+      },
+      {
+        "hour": 35,
+        "label": "Hr 35",
+        "transactions": 8307,
+        "frauds": 10
+      },
+      {
+        "hour": 36,
+        "label": "Hr 36",
+        "transactions": 7675,
+        "frauds": 8
+      },
+      {
+        "hour": 37,
+        "label": "Hr 37",
+        "transactions": 7758,
+        "frauds": 8
+      },
+      {
+        "hour": 38,
+        "label": "Hr 38",
+        "transactions": 8508,
+        "frauds": 10
+      },
+      {
+        "hour": 39,
+        "label": "Hr 39",
+        "transactions": 8567,
+        "frauds": 12
+      },
+      {
+        "hour": 40,
+        "label": "Hr 40",
+        "transactions": 8626,
+        "frauds": 8
+      },
+      {
+        "hour": 41,
+        "label": "Hr 41",
+        "transactions": 8256,
+        "frauds": 16
+      },
+      {
+        "hour": 42,
+        "label": "Hr 42",
+        "transactions": 8411,
+        "frauds": 18
+      },
+      {
+        "hour": 43,
+        "label": "Hr 43",
+        "transactions": 7621,
+        "frauds": 12
+      },
+      {
+        "hour": 44,
+        "label": "Hr 44",
+        "transactions": 7759,
+        "frauds": 10
+      },
+      {
+        "hour": 45,
+        "label": "Hr 45",
+        "transactions": 7754,
+        "frauds": 2
+      },
+      {
+        "hour": 46,
+        "label": "Hr 46",
+        "transactions": 6435,
+        "frauds": 6
+      },
+      {
+        "hour": 47,
+        "label": "Hr 47",
+        "transactions": 4828,
+        "frauds": 4
+      }
+    ],
+    "threshold": 0.8484,
+    "test_transactions": 56746,
+    "test_fraud_cases": 95
+  },
+  "threshold_note": "XGBoost threshold tuned strictly via 3-fold out-of-fold predictions on X_train (never X_test).",
+  "evaluated_at": "2026-12-23T06:37:34Z"
+}

@@ -1,38 +1,43 @@
 """
-FastAPI Backend Wrapper for Credit Card Fraud Detection
-Serves the existing ML models as REST API endpoints.
-Does NOT modify any existing Python scripts.
+FastAPI Backend for Credit Card Fraud Detection (FraudShield AI).
+Serves the trained XGBoost model with train-only StandardScaler preprocessing,
+SHAP feature attributions, authoritative metrics from models/metrics.json,
+SQLite/Postgres persistence, optional Gemini AI explanations, and WebSocket streaming.
 """
 
-from fastapi import FastAPI, HTTPException, Depends, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from sqlalchemy.orm import Session
-import pandas as pd
-import numpy as np
-import joblib
-import random
-import uuid
 import asyncio
-from datetime import datetime
-from typing import Optional
+import json
 import os
+import random
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Literal, Optional
+
+import joblib
+import numpy as np
+import pandas as pd
 import shap
 from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from google import genai
 from google.genai import types
-import json
+from pydantic import BaseModel
+from sqlalchemy import case, func
+from sqlalchemy.orm import Session
 
 from database import engine, get_db
 from models_db import Base, TransactionRecord
 
 load_dotenv()
 
-# Initialize DB
+# Initialize DB tables
 Base.metadata.create_all(bind=engine)
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-if GEMINI_API_KEY:
+# Optional Gemini client
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+if GEMINI_API_KEY and GEMINI_API_KEY != "your_google_gemini_api_key_here":
     try:
         gemini_client = genai.Client(api_key=GEMINI_API_KEY)
     except Exception as e:
@@ -41,50 +46,170 @@ if GEMINI_API_KEY:
 else:
     gemini_client = None
 
-app = FastAPI(title="Fraud Detection API", version="2.0.0")
+app = FastAPI(title="Fraud Detection API", version="2.1.0")
 
-# CORS - allow Next.js frontend
+# Explicit CORS origins (never combine "*" with allow_credentials=True)
+cors_origins_raw = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+cors_origins = [o.strip() for o in cors_origins_raw.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "*"],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Load models and data at startup
-try:
-    xgb_model = joblib.load("models/xgboost_model.pkl")
-    rf_model = joblib.load("models/fraud_detection_model.pkl")
-    x_test_full = pd.read_csv("data/X_test.csv")
-    y_test_full = pd.read_csv("data/y_test.csv").squeeze()
-    
-    # Space Complexity Optimization: Keep only a small representative sample in memory
-    # Fraud cases are rare, so we try to keep them all or up to 500
-    fraud_indices = y_test_full[y_test_full == 1].index.tolist()
-    genuine_indices = y_test_full[y_test_full == 0].index.tolist()
-    
-    selected_fraud = fraud_indices[:500] if len(fraud_indices) > 500 else fraud_indices
-    selected_genuine = random.sample(genuine_indices, min(500, len(genuine_indices)))
-    
-    subset_indices = selected_fraud + selected_genuine
-    x_test = x_test_full.loc[subset_indices].reset_index(drop=True)
-    y_test = y_test_full.loc[subset_indices].reset_index(drop=True)
-    
-    del x_test_full
-    del y_test_full
-    
-    # Initialize SHAP explainer
-    explainer = shap.TreeExplainer(xgb_model)
-    
-    MODELS_LOADED = True
-except Exception as e:
-    print(f"Warning: Could not load models/data/SHAP: {e}")
-    MODELS_LOADED = False
-    explainer = None
-
-# Feature names
 FEATURE_NAMES = ["Time"] + [f"V{i}" for i in range(1, 29)] + ["Amount"]
+
+xgb_model = None
+scalers = None
+metrics_data: Optional[dict] = None
+explainer = None
+sample_df: Optional[pd.DataFrame] = None
+MODEL_THRESHOLD = 0.5
+MODELS_LOADED = False
+SCALERS_LOADED = False
+
+
+def load_artifacts() -> None:
+    global xgb_model, scalers, metrics_data, explainer, sample_df
+    global MODEL_THRESHOLD, MODELS_LOADED, SCALERS_LOADED
+
+    try:
+        xgb_model = joblib.load("models/xgboost_model.pkl")
+        explainer = shap.TreeExplainer(xgb_model)
+        MODELS_LOADED = True
+    except Exception as e:
+        print(f"Warning: Could not load XGBoost model/SHAP: {e}")
+        MODELS_LOADED = False
+
+    try:
+        scalers = joblib.load("models/scalers.pkl")
+        SCALERS_LOADED = "Time" in scalers and "Amount" in scalers
+    except Exception as e:
+        print(f"Warning: Could not load scalers: {e}")
+        scalers = None
+        SCALERS_LOADED = False
+
+    if os.path.exists("models/metrics.json"):
+        try:
+            with open("models/metrics.json", "r", encoding="utf-8") as f:
+                metrics_data = json.load(f)
+            MODEL_THRESHOLD = float(metrics_data["xgboost"]["threshold"])
+        except Exception as e:
+            print(f"Warning: Could not load metrics.json: {e}")
+            metrics_data = None
+    else:
+        metrics_data = None
+
+    # Prefer compact raw-scale sample CSV (included in models/, works without data/)
+    if os.path.exists("models/sample_transactions.csv"):
+        try:
+            sample_df = pd.read_csv("models/sample_transactions.csv")
+        except Exception as e:
+            print(f"Warning: Could not load sample_transactions.csv: {e}")
+            sample_df = None
+    elif os.path.exists("data/X_test.csv") and os.path.exists("data/y_test.csv"):
+        try:
+            x_full = pd.read_csv("data/X_test.csv")
+            y_full = pd.read_csv("data/y_test.csv").squeeze()
+            fraud_idx = y_full[y_full == 1].index.tolist()[:500]
+            genuine_pool = y_full[y_full == 0].index.tolist()
+            genuine_idx = random.sample(genuine_pool, min(500, len(genuine_pool)))
+            subset = x_full.loc[fraud_idx + genuine_idx].copy()
+            if SCALERS_LOADED and scalers is not None:
+                subset["Time"] = scalers["Time"].inverse_transform(subset[["Time"]])
+                subset["Amount"] = scalers["Amount"].inverse_transform(subset[["Amount"]])
+            subset["Class"] = y_full.loc[fraud_idx + genuine_idx].values
+            sample_df = subset.reset_index(drop=True)
+        except Exception as e:
+            print(f"Warning: Could not load fallback data/: {e}")
+            sample_df = None
+
+
+load_artifacts()
+
+
+def scale_value(col: str, raw_val: float) -> float:
+    """Fast O(1) StandardScaler transform without pandas warning overhead."""
+    if SCALERS_LOADED and scalers is not None:
+        scaler = scalers[col]
+        return float((raw_val - scaler.mean_[0]) / scaler.scale_[0])
+    return float(raw_val)
+
+
+def prepare_scaled_array(data: dict) -> np.ndarray:
+    """Convert raw transaction dictionary into a scaled (1, 30) numpy array."""
+    values = []
+    for name in FEATURE_NAMES:
+        val = float(data[name])
+        if name in ("Time", "Amount"):
+            val = scale_value(name, val)
+        values.append(val)
+    return np.array([values], dtype=np.float64)
+
+
+def classify_risk(prob: float, threshold: float) -> str:
+    if prob >= threshold:
+        return "critical"
+    if prob >= 0.6:
+        return "high"
+    if prob >= 0.3:
+        return "medium"
+    return "low"
+
+
+def lookup_fraud_stats(amount: float) -> str:
+    """Look up real historical fraud rate from dataset_stats / metrics.json."""
+    buckets = (metrics_data or {}).get("dataset", {}).get("amount_fraud_rates", [])
+    if not buckets:
+        return "Historical amount-bucket statistics are unavailable."
+
+    if amount < 10:
+        idx = 0
+    elif amount < 100:
+        idx = 1
+    elif amount < 1000:
+        idx = 2
+    else:
+        idx = 3
+
+    if idx < len(buckets):
+        b = buckets[idx]
+        return (
+            f"Historical dataset fraud rate for amounts {b['bucket']} is "
+            f"{b['fraud_rate_pct']:.3f}% ({b['fraud_cases']} fraud cases out of "
+            f"{b['transactions']:,} transactions)."
+        )
+    return "Historical amount-bucket statistics are unavailable."
+
+
+def run_model_inference(data: dict) -> tuple[float, bool, str, float, list[dict], str, float]:
+    """Run scaling, XGBoost inference, and optional SHAP attribution with real timing."""
+    t0 = time.perf_counter()
+    arr = prepare_scaled_array(data)
+    xgb_prob = float(xgb_model.predict_proba(arr)[0][1])
+    is_fraud = xgb_prob >= MODEL_THRESHOLD
+    risk_level = classify_risk(xgb_prob, MODEL_THRESHOLD)
+    confidence = round((1.0 - abs(xgb_prob - (1.0 if is_fraud else 0.0))) * 100.0, 2)
+
+    top_items: list[dict] = []
+    top_str = ""
+    if explainer is not None:
+        shap_values = explainer.shap_values(arr)
+        row_shap = shap_values[0] if np.ndim(shap_values) == 2 else shap_values
+        feature_importance = sorted(
+            zip(FEATURE_NAMES, row_shap), key=lambda x: abs(float(x[1])), reverse=True
+        )[:5]
+        top_items = [
+            {"feature": f, "impact": round(float(v), 4)} for f, v in feature_importance
+        ]
+        top_str = ", ".join(
+            [f"{item['feature']} (Impact: {item['impact']:+.4f})" for item in top_items[:3]]
+        )
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    return xgb_prob, is_fraud, risk_level, confidence, top_items, top_str, elapsed_ms
 
 
 class TransactionInput(BaseModel):
@@ -120,153 +245,133 @@ class TransactionInput(BaseModel):
     Amount: float
 
 
+class FeedbackInput(BaseModel):
+    transaction_id: str
+    feedback: Literal["up", "down"]
+
+
 @app.get("/api/health")
 def health_check():
     return {
-        "status": "healthy",
+        "status": "healthy" if MODELS_LOADED else "degraded",
         "models_loaded": MODELS_LOADED,
-        "timestamp": datetime.now().isoformat(),
+        "scaler_loaded": SCALERS_LOADED,
+        "gemini_enabled": gemini_client is not None,
+        "model_name": "XGBoost",
+        "threshold": MODEL_THRESHOLD,
+        "sample_count": int(len(sample_df)) if sample_df is not None else 0,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 
-def lookup_fraud_stats(amount: float) -> str:
-    if amount < 10:
-        return "Historical fraud rate for amounts under $10 is 0.5%."
-    elif amount < 100:
-        return "Historical fraud rate for amounts between $10-$100 is 2.1%."
-    elif amount < 1000:
-        return "Historical fraud rate for amounts between $100-$1000 is 15.4%."
-    else:
-        return "Historical fraud rate for amounts over $1000 is 42.8%."
-
-
-class FeedbackInput(BaseModel):
-    transaction_id: str
-    feedback: str
-
 @app.post("/api/feedback")
 def submit_feedback(feedback: FeedbackInput, db: Session = Depends(get_db)):
-    print(f"*** RLHF FEEDBACK RECEIVED *** TXN: {feedback.transaction_id} | Rating: {feedback.feedback}")
-    record = db.query(TransactionRecord).filter(TransactionRecord.id == feedback.transaction_id).first()
-    if record:
-        record.feedback_rating = feedback.feedback
-        db.commit()
-    return {"status": "success"}
+    record = (
+        db.query(TransactionRecord)
+        .filter(TransactionRecord.id == feedback.transaction_id)
+        .first()
+    )
+    if not record:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Transaction '{feedback.transaction_id}' not found in history database.",
+        )
+    record.feedback_rating = feedback.feedback
+    db.commit()
+    return {"status": "success", "transaction_id": feedback.transaction_id, "feedback": feedback.feedback}
 
 
 @app.post("/api/predict")
 def predict(transaction: TransactionInput, db: Session = Depends(get_db)):
-    if not MODELS_LOADED:
+    if not MODELS_LOADED or xgb_model is None:
         raise HTTPException(status_code=503, detail="Models not loaded")
 
     data = transaction.model_dump()
-    
-    # Time Complexity Optimization: Use numpy array directly instead of Pandas DataFrame overhead
-    # O(1) creation time is significantly faster for single-row inference
-    feature_values = [data[f] for f in FEATURE_NAMES]
-    arr = np.array([feature_values])
-
-    # XGBoost prediction
-    xgb_prob = float(xgb_model.predict_proba(arr)[0][1])
-    threshold = 0.9862
-    is_fraud = xgb_prob >= threshold
-
-    # SHAP Explainability
-    top_features_str = ""
-    if explainer:
-        shap_values = explainer.shap_values(arr)
-        feature_importance = list(zip(FEATURE_NAMES, shap_values[0]))
-        feature_importance.sort(key=lambda x: abs(x[1]), reverse=True)
-        top_features = feature_importance[:3]
-        top_features_str = ", ".join([f"{f} (Impact: {v:.4f})" for f, v in top_features])
-
-    # Risk level
-    if xgb_prob < 0.3:
-        risk_level = "low"
-    elif xgb_prob < 0.6:
-        risk_level = "medium"
-    elif xgb_prob < threshold:
-        risk_level = "high"
-    else:
-        risk_level = "critical"
+    (
+        xgb_prob,
+        is_fraud,
+        risk_level,
+        confidence,
+        top_shap_items,
+        top_features_str,
+        prediction_time_ms,
+    ) = run_model_inference(data)
 
     txn_id = str(uuid.uuid4())[:8].upper()
 
-    # --- AI AGENT: Core Model Upgrade + Memory Context + Tools + Reasoning + Guardrails ---
     ai_explanation = ""
     ai_thought_process = ""
-    
-    if gemini_client:
-        try:
-            recent_txns = db.query(TransactionRecord).order_by(TransactionRecord.date.desc()).limit(3).all()
-            history_context = ""
-            if recent_txns:
-                history_context = "User's Recent Transaction History (for context):\n"
-                for tx in recent_txns:
-                    history_context += f"- ${tx.amount} at {tx.time} (Status: {tx.prediction})\n"
-            else:
-                history_context = "No recent transactions found for this user.\n"
 
-            fraud_stats = lookup_fraud_stats(data['Amount'])
+    if gemini_client is not None:
+        try:
+            recent_txns = (
+                db.query(TransactionRecord)
+                .order_by(TransactionRecord.date.desc())
+                .limit(3)
+                .all()
+            )
+            if recent_txns:
+                history_context = "Recent Logged Transactions (global demo log):\n" + "\n".join(
+                    f"- ${tx.amount:.2f} at t={tx.time:.0f}s (Prediction: {tx.prediction}, Prob: {tx.probability:.2f}%)"
+                    for tx in recent_txns
+                )
+            else:
+                history_context = "No recent transactions logged yet."
+
+            fraud_stats = lookup_fraud_stats(data["Amount"])
 
             prompt = f"""
-            You are an expert fraud detection AI agent.
-            Analyze this transaction and output a JSON object with two keys:
-            1. 'thought_process': A detailed step-by-step reasoning of why this transaction is suspicious or genuine.
-            2. 'explanation': A concise 1-2 sentence explanation for the user.
+You are a fraud detection analysis assistant.
+Analyze this transaction and output a JSON object with exactly two keys:
+1. "thought_process": Concise step-by-step reasoning based on the model probability, SHAP impacts, and historical bucket rate.
+2. "explanation": A clear 1-2 sentence objective summary for the analyst.
 
-            CRITICAL GUARDRAILS:
-            - NEVER use definitive accusatory language.
-            - Always use probabilistic language.
-            - Be professional and objective.
-            
-            Transaction Data:
-            Amount: ${data['Amount']}
-            Time elapsed: {data['Time']}s
-            PCA Anomaly Probability (XGBoost): {round(xgb_prob * 100, 2)}%
-            Risk Level: {risk_level}
-            
-            SHAP Feature Importance (Top factors driving this prediction):
-            {top_features_str}
-            
-            External Tool Data (Historical Stats):
-            {fraud_stats}
-            
-            {history_context}
-            """
-            
+Rules:
+- NEVER make definitive accusatory claims; use probabilistic phrasing.
+- Be concise, professional, and grounded only in the provided numbers.
+
+Transaction Data:
+- Amount: ${data['Amount']:.2f} (raw USD; scaled internally before scoring)
+- Time elapsed: {data['Time']:.0f}s
+- XGBoost Fraud Probability: {xgb_prob * 100:.2f}%
+- Active Threshold: {MODEL_THRESHOLD * 100:.2f}%
+- Risk Level: {risk_level}
+
+Top SHAP Feature Contributions (positive pushes toward fraud, negative toward genuine):
+{top_features_str}
+
+Real Dataset Reference:
+{fraud_stats}
+
+{history_context}
+"""
             response = gemini_client.models.generate_content(
-                model='gemini-2.5-flash',
+                model="gemini-2.5-flash",
                 contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                )
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
-            
-            result_json = json.loads(response.text.strip())
-            ai_thought_process = result_json.get("thought_process", "No thought process generated.")
-            ai_explanation = result_json.get("explanation", "No explanation generated.")
-            
+            result_json = json.loads((response.text or "{}").strip())
+            ai_thought_process = str(result_json.get("thought_process", "No thought process returned."))
+            ai_explanation = str(result_json.get("explanation", "No explanation returned."))
         except Exception as e:
             print(f"Gemini API Error: {e}")
-            ai_explanation = "AI explanation generation failed due to an API error."
-            ai_thought_process = str(e)
+            ai_explanation = "AI explanation failed due to a Gemini API error."
+            ai_thought_process = "See backend server logs for API error details."
     else:
-        ai_explanation = "AI explanation disabled. Gemini API key is missing."
-        ai_thought_process = "N/A"
+        ai_explanation = "AI explanation disabled. Configure GEMINI_API_KEY in .env to enable it."
+        ai_thought_process = "Gemini client is not configured."
 
-    # Save to Database
     record = TransactionRecord(
         id=txn_id,
-        amount=data["Amount"],
-        time=data["Time"],
+        amount=float(data["Amount"]),
+        time=float(data["Time"]),
         prediction="fraud" if is_fraud else "genuine",
         probability=round(xgb_prob * 100, 4),
         status="blocked" if is_fraud else "approved",
         risk_level=risk_level,
-        threshold=threshold,
-        date=datetime.utcnow(),
-        ai_explanation=ai_explanation
+        threshold=MODEL_THRESHOLD,
+        date=datetime.now(timezone.utc),
+        ai_explanation=ai_explanation,
     )
     db.add(record)
     db.commit()
@@ -276,11 +381,12 @@ def predict(transaction: TransactionInput, db: Session = Depends(get_db)):
         "fraud_probability": round(xgb_prob * 100, 4),
         "is_fraud": is_fraud,
         "risk_level": risk_level,
-        "threshold": threshold,
-        "prediction_time_ms": random.randint(12, 45),
-        "confidence": round((1 - abs(xgb_prob - (1 if is_fraud else 0))) * 100, 2),
+        "threshold": MODEL_THRESHOLD,
+        "prediction_time_ms": prediction_time_ms,
+        "confidence": confidence,
         "model": "XGBoost",
         "top_shap_features": top_features_str,
+        "top_shap_items": top_shap_items,
         "ai_explanation": ai_explanation,
         "ai_thought_process": ai_thought_process,
     }
@@ -288,80 +394,86 @@ def predict(transaction: TransactionInput, db: Session = Depends(get_db)):
 
 @app.get("/api/metrics")
 def get_metrics():
-    return {
-        "xgboost": {
-            "name": "XGBoost",
-            "accuracy": 0.9996,
-            "precision": 0.9873,
-            "recall": 0.7959,
-            "f1_score": 0.8814,
-            "mcc": 0.8863,
-            "auprc": 0.8648,
-            "training_time": "2.1s",
-            "is_primary": True,
-        },
-        "random_forest": {
-            "name": "Random Forest",
-            "accuracy": 0.9978,
-            "precision": 0.4365,
-            "recall": 0.8776,
-            "f1_score": 0.5831,
-            "mcc": 0.6181,
-            "auprc": 0.8197,
-            "training_time": "19.7s",
-            "is_primary": False,
-        },
-        "dataset": {
-            "total_transactions": 284807,
-            "fraud_cases": 492,
-            "valid_transactions": 284315,
-            "fraud_percentage": 0.17,
-            "features": 30,
-            "threshold": 0.9862,
-        },
-    }
+    if metrics_data is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Authoritative metrics file models/metrics.json not found. Run prepare_data.py and train_xgboost.py.",
+        )
+    return metrics_data
+
+
+def pick_sample_row(label_type: str) -> dict:
+    if sample_df is None or sample_df.empty:
+        raise HTTPException(status_code=503, detail="Sample dataset not loaded")
+    target = 1 if label_type == "fraud" else 0
+    subset = sample_df[sample_df["Class"] == target]
+    if subset.empty:
+        raise HTTPException(status_code=404, detail=f"No {label_type} samples available")
+    row = subset.sample(n=1).iloc[0]
+    return {name: round(float(row[name]), 6) for name in FEATURE_NAMES}
 
 
 @app.get("/api/sample")
-def get_sample(type: str = "genuine"):
-    if not MODELS_LOADED:
-        raise HTTPException(status_code=503, detail="Data not loaded")
-
-    if type == "fraud":
-        indices = y_test[y_test == 1].index.tolist()
-    else:
-        indices = y_test[y_test == 0].index.tolist()
-
-    idx = random.choice(indices)
-    sample = x_test.iloc[idx].to_dict()
+def get_sample(type: Literal["genuine", "fraud"] = "genuine"):
+    sample = pick_sample_row(type)
     return {"transaction": sample, "actual_label": type}
 
 
 @app.get("/api/history")
 def get_history(
-    page: int = 1,
-    per_page: int = 10,
+    page: int = Query(1, ge=1),
+    per_page: int = Query(10, ge=1, le=1000),
     search: Optional[str] = None,
     filter_status: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     query = db.query(TransactionRecord)
 
     if search:
-        query = query.filter(TransactionRecord.id.ilike(f"%{search}%"))
+        query = query.filter(TransactionRecord.id.ilike(f"%{search.strip()}%"))
 
     if filter_status and filter_status != "all":
         query = query.filter(TransactionRecord.status == filter_status)
 
-    total = query.count()
+    # True DB-wide aggregates over the filtered result set
+    agg = query.with_entities(
+        func.count(TransactionRecord.id),
+        func.sum(case((TransactionRecord.prediction == "fraud", 1), else_=0)),
+        func.sum(case((TransactionRecord.prediction == "genuine", 1), else_=0)),
+        func.sum(
+            case(
+                (TransactionRecord.risk_level.in_(["high", "critical"]), 1),
+                else_=0,
+            )
+        ),
+        func.avg(TransactionRecord.probability),
+        func.max(TransactionRecord.amount),
+    ).one()
+
+    total = int(agg[0] or 0)
+    fraud_total = int(agg[1] or 0)
+    genuine_total = int(agg[2] or 0)
+    high_risk_total = int(agg[3] or 0)
+    avg_probability = round(float(agg[4] or 0.0), 2)
+    max_amount = round(float(agg[5] or 0.0), 2)
+
+    risk_rows = (
+        query.with_entities(TransactionRecord.risk_level, func.count(TransactionRecord.id))
+        .group_by(TransactionRecord.risk_level)
+        .all()
+    )
+    risk_counts = {str(level): int(cnt) for level, cnt in risk_rows if level}
+
     start = (page - 1) * per_page
-    
-    results = query.order_by(TransactionRecord.date.desc()).offset(start).limit(per_page).all()
-    
-    # Convert to dict
-    data = []
-    for r in results:
-        data.append({
+    results = (
+        query.order_by(TransactionRecord.date.desc())
+        .offset(start)
+        .limit(per_page)
+        .all()
+    )
+
+    data = [
+        {
             "id": r.id,
             "amount": r.amount,
             "time": r.time,
@@ -370,10 +482,12 @@ def get_history(
             "status": r.status,
             "risk_level": r.risk_level,
             "threshold": r.threshold,
-            "date": r.date.isoformat(),
+            "date": r.date.isoformat() if r.date else "",
             "ai_explanation": r.ai_explanation,
-            "feedback_rating": r.feedback_rating
-        })
+            "feedback_rating": r.feedback_rating,
+        }
+        for r in results
+    ]
 
     return {
         "data": data,
@@ -381,41 +495,64 @@ def get_history(
         "page": page,
         "per_page": per_page,
         "total_pages": max(1, (total + per_page - 1) // per_page),
+        "summary": {
+            "total": total,
+            "fraud": fraud_total,
+            "genuine": genuine_total,
+            "high_risk": high_risk_total,
+            "avg_probability": avg_probability,
+            "max_amount": max_amount,
+            "risk_distribution": {
+                "low": risk_counts.get("low", 0),
+                "medium": risk_counts.get("medium", 0),
+                "high": risk_counts.get("high", 0),
+                "critical": risk_counts.get("critical", 0),
+            },
+        },
     }
 
 
-# WebSocket for Live Stream Simulation
 @app.websocket("/ws/live")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
-    if not MODELS_LOADED:
-        await websocket.close(code=1011, reason="Models not loaded")
+    if not MODELS_LOADED or xgb_model is None or sample_df is None:
+        await websocket.close(code=1011, reason="Models or sample data not loaded")
         return
-        
+
     try:
         while True:
-            # Randomly decide to send a fraud or genuine (skewed towards genuine)
             t_type = "fraud" if random.random() < 0.05 else "genuine"
-            sample_data = get_sample(type=t_type)
-            
-            # Use numpy array for inference in websocket too
-            feature_values = [sample_data["transaction"][f] for f in FEATURE_NAMES]
-            arr = np.array([feature_values])
+            sample = pick_sample_row(t_type)
+
+            t0 = time.perf_counter()
+            arr = prepare_scaled_array(sample)
             xgb_prob = float(xgb_model.predict_proba(arr)[0][1])
-            is_fraud = xgb_prob >= 0.9862
-            
+            is_fraud = xgb_prob >= MODEL_THRESHOLD
+            risk_level = classify_risk(xgb_prob, MODEL_THRESHOLD)
+            confidence = round((1.0 - abs(xgb_prob - (1.0 if is_fraud else 0.0))) * 100.0, 2)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
             payload = {
-                "id": str(uuid.uuid4())[:8].upper(),
-                "amount": sample_data["transaction"]["Amount"],
+                "id": f"LIVE-{str(uuid.uuid4())[:6].upper()}",
+                "amount": sample["Amount"],
+                "time": sample["Time"],
                 "probability": round(xgb_prob * 100, 4),
                 "is_fraud": is_fraud,
-                "timestamp": datetime.now().isoformat()
+                "risk_level": risk_level,
+                "confidence": confidence,
+                "threshold": MODEL_THRESHOLD,
+                "prediction_time_ms": elapsed_ms,
+                "actual_label": t_type,
+                "is_live": True,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
             }
             await websocket.send_json(payload)
-            await asyncio.sleep(random.uniform(1.0, 3.0)) # Stream every 1-3 seconds
+            await asyncio.sleep(random.uniform(1.0, 2.5))
     except WebSocketDisconnect:
         print("Client disconnected from live stream")
 
+
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=8000)

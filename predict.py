@@ -1,61 +1,57 @@
-import pandas as pd
-# pyrefly: ignore [missing-import]
-import joblib
+"""
+Standalone CLI inference script for Credit Card Fraud Detection.
+Accepts RAW (unscaled) `Time` (seconds), `V1`..`V28`, and `Amount` (USD),
+applies the saved StandardScalers from `models/scalers.pkl`, and uses the
+validated threshold from `models/metrics.json`.
+"""
 
-def check_transaction(transaction_data):
-    """
-    Check if a single transaction is fraud or valid using our trained XGBoost model.
-    transaction_data should be a dictionary containing 'Time', 'V1' through 'V28', and 'Amount'.
-    """
-    # 1. Load the trained XGBoost model
-    # We use XGBoost because it had the best precision (98%) and recall (81%)
+import json
+import joblib
+import numpy as np
+import pandas as pd
+
+FEATURE_NAMES = ["Time"] + [f"V{i}" for i in range(1, 29)] + ["Amount"]
+
+
+def check_transaction(transaction_data: dict) -> bool | None:
     try:
-        model = joblib.load('models/xgboost_model.pkl')
-    except FileNotFoundError:
-        print("Error: Model not found. Please run main.py first to train the model.")
-        return
-    
-    # 2. Convert the dictionary to a pandas DataFrame (the model expects a DataFrame)
-    df = pd.DataFrame([transaction_data])
-    
-    # NOTE: In a real production environment, you MUST apply the exact same StandardScaler 
-    # to the 'Time' and 'Amount' columns that was used during training before calling predict.
-    # For this script, we assume the data passed in is already scaled.
-    
-    # 3. Predict the probability of fraud
-    # predict_proba returns [[prob_valid, prob_fraud]]
-    probability = model.predict_proba(df)[0][1]
-    
-    # 4. Apply our custom threshold
-    # We found earlier that 0.9862 is the optimal threshold for XGBoost to maximize F1-Score
-    threshold = 0.9862
-    
+        model = joblib.load("models/xgboost_model.pkl")
+        scalers = joblib.load("models/scalers.pkl")
+        with open("models/metrics.json", "r", encoding="utf-8") as f:
+            metrics = json.load(f)
+        threshold = float(metrics["xgboost"]["threshold"])
+    except FileNotFoundError as exc:
+        print(f"Error: Missing model artifact ({exc}). Run prepare_data.py and train_xgboost.py first.")
+        return None
+
+    df = pd.DataFrame([[transaction_data[f] for f in FEATURE_NAMES]], columns=FEATURE_NAMES)
+    # Apply the exact train-only StandardScalers to Time and Amount
+    df["Time"] = scalers["Time"].transform(df[["Time"]])
+    df["Amount"] = scalers["Amount"].transform(df[["Amount"]])
+
+    probability = float(model.predict_proba(df.to_numpy())[0][1])
     is_fraud = probability >= threshold
-    
-    print(f"Transaction Analysis:")
-    print(f"- Fraud Probability: {probability * 100:.4f}%")
+
+    print("Transaction Analysis:")
+    print(f"- Amount: ${transaction_data['Amount']:.2f} | Time: {transaction_data['Time']:.0f}s")
+    print(f"- Fraud Probability: {probability * 100:.4f}% (Threshold: {threshold * 100:.2f}%)")
     if is_fraud:
         print("- Result: WARNING! FLAGGED AS FRAUD")
     else:
         print("- Result: VALID TRANSACTION")
-        
+
     return is_fraud
 
+
 if __name__ == "__main__":
-    # Let's test it by pulling real examples from our test set!
-    x_test = pd.read_csv('data/X_test.csv')
-    y_test = pd.read_csv('data/y_test.csv').squeeze()
-    
-    print("=== TEST 1: Checking a known VALID transaction ===")
-    # Grab the first normal transaction from our test set
-    valid_idx = y_test[y_test == 0].index[0]
-    sample_valid = x_test.iloc[valid_idx].to_dict()
-    check_transaction(sample_valid)
-    
-    print("\n" + "="*50 + "\n")
-    
-    print("=== TEST 2: Checking a known FRAUDULENT transaction ===")
-    # Grab the first fraudulent transaction from our test set
-    fraud_idx = y_test[y_test == 1].index[0]
-    sample_fraud = x_test.iloc[fraud_idx].to_dict()
-    check_transaction(sample_fraud)
+    samples = pd.read_csv("models/sample_transactions.csv")
+
+    print("=== TEST 1: Checking a known VALID transaction (raw features) ===")
+    valid_row = samples[samples["Class"] == 0].iloc[0].drop("Class").to_dict()
+    check_transaction(valid_row)
+
+    print("\n" + "=" * 55 + "\n")
+
+    print("=== TEST 2: Checking a known FRAUDULENT transaction (raw features) ===")
+    fraud_row = samples[samples["Class"] == 1].iloc[0].drop("Class").to_dict()
+    check_transaction(fraud_row)

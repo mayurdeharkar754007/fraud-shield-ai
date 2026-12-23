@@ -12,8 +12,8 @@ const inter = Inter({
 export const metadata: Metadata = {
   title: "FraudShield AI — Credit Card Fraud Detection",
   description:
-    "Enterprise-grade credit card fraud detection powered by XGBoost and Random Forest machine learning models. Detect fraudulent transactions with 98% precision.",
-  keywords: ["fraud detection", "machine learning", "XGBoost", "credit card", "cybersecurity"],
+    "Full-stack credit card fraud detection demo powered by XGBoost, Random Forest, SHAP explainability, FastAPI, and Next.js.",
+  keywords: ["fraud detection", "machine learning", "XGBoost", "SHAP", "credit card"],
 };
 
 export default function RootLayout({
@@ -26,7 +26,7 @@ export default function RootLayout({
       <body className={`${inter.variable} font-sans antialiased`}>
         <ThemeProvider
           attribute="class"
-          defaultTheme="system"
+          defaultTheme="dark"
           enableSystem
           disableTransitionOnChange
         >

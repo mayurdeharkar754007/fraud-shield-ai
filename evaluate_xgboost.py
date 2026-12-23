@@ -1,66 +1,90 @@
-import pandas as pd
-import joblib
-from sklearn.metrics import classification_report, confusion_matrix, precision_recall_curve, auc, f1_score
-import matplotlib.pyplot as plt
-import seaborn as sns
-import numpy as np
-import os
+"""
+Re-evaluate saved XGBoost and Random Forest models on the held-out test set
+using the saved threshold from models/metrics.json (or 0.5 fallback), and
+print exact confusion matrix & classification report.
+"""
 
-def evaluate():
-    print("Loading XGBoost model and test data...")
-    model = joblib.load('models/xgboost_model.pkl')
-    X_test = pd.read_csv('data/X_test.csv')
-    y_test = pd.read_csv('data/y_test.csv').squeeze()
-    
-    # Predict probabilities and classes
-    y_pred_proba = model.predict_proba(X_test)[:, 1]
-    
-    # Calculate AUPRC
-    precision, recall, thresholds = precision_recall_curve(y_test, y_pred_proba)
-    auprc = auc(recall, precision)
-    
-    print("\n--- XGBoost Evaluation Metrics (Default Threshold 0.5) ---")
-    y_pred_default = (y_pred_proba >= 0.5).astype(int)
-    print(classification_report(y_test, y_pred_default, target_names=['Normal', 'Fraud']))
-    
-    # TUNING DECISION THRESHOLD for Optimal F1
-    # scale_pos_weight pushes probabilities up, so 0.5 is often a decent threshold,
-    # but we can find the one that maximizes F1.
-    fscore = (2 * precision * recall) / (precision + recall + 1e-10) # avoid division by zero
-    idx = np.argmax(fscore)
-    best_threshold = thresholds[idx]
-    
-    print(f"\n--- Threshold Tuning (Optimal F1) ---")
-    print(f"Optimal Threshold: {best_threshold:.4f}")
-    
-    y_pred_optimal = (y_pred_proba >= best_threshold).astype(int)
-    print(classification_report(y_test, y_pred_optimal, target_names=['Normal', 'Fraud']))
-    
-    print(f"AUPRC (Area Under Precision-Recall Curve): {auprc:.4f}")
-    
-    # Confusion Matrix Plot (using optimal threshold)
-    cm = confusion_matrix(y_test, y_pred_optimal)
+import json
+import os
+import joblib
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+from sklearn.metrics import (
+    accuracy_score,
+    auc,
+    classification_report,
+    confusion_matrix,
+    f1_score,
+    matthews_corrcoef,
+    precision_recall_curve,
+    precision_score,
+    recall_score,
+)
+
+
+def evaluate_model(name: str, model_path: str, X_test: pd.DataFrame, y_test: np.ndarray, threshold: float, prefix: str, cmap: str, color: str) -> dict:
+    print(f"\n=== {name} ({model_path}) @ threshold={threshold:.4f} ===")
+    model = joblib.load(model_path)
+    y_proba = model.predict_proba(X_test)[:, 1]
+    y_pred = (y_proba >= threshold).astype(int)
+
+    precision, recall, _ = precision_recall_curve(y_test, y_proba)
+    auprc = float(auc(recall, precision))
+    cm = confusion_matrix(y_test, y_pred)
+
+    print(classification_report(y_test, y_pred, target_names=["Normal", "Fraud"], zero_division=0))
+    metrics = {
+        "accuracy": round(float(accuracy_score(y_test, y_pred)), 4),
+        "precision": round(float(precision_score(y_test, y_pred, zero_division=0)), 4),
+        "recall": round(float(recall_score(y_test, y_pred, zero_division=0)), 4),
+        "f1_score": round(float(f1_score(y_test, y_pred, zero_division=0)), 4),
+        "mcc": round(float(matthews_corrcoef(y_test, y_pred)), 4),
+        "auprc": round(auprc, 4),
+        "threshold": round(float(threshold), 4),
+    }
+    print(f"Summary: {metrics}")
+    print(f"Confusion Matrix [[TN, FP], [FN, TP]]: {cm.tolist()}")
+
+    os.makedirs("plots", exist_ok=True)
     plt.figure(figsize=(8, 6))
-    sns.heatmap(cm, annot=True, fmt='d', cmap='Oranges', 
-                xticklabels=['Normal', 'Fraud'], yticklabels=['Normal', 'Fraud'])
-    plt.ylabel('Actual')
-    plt.xlabel('Predicted')
-    plt.title(f'XGBoost Confusion Matrix (Threshold={best_threshold:.4f})')
-    
-    os.makedirs('plots', exist_ok=True)
-    plt.savefig('plots/xgb_confusion_matrix.png')
-    print("\nConfusion matrix plot saved to 'plots/xgb_confusion_matrix.png'")
-    
-    # PR Curve Plot
+    sns.heatmap(cm, annot=True, fmt="d", cmap=cmap, xticklabels=["Normal", "Fraud"], yticklabels=["Normal", "Fraud"])
+    plt.ylabel("Actual")
+    plt.xlabel("Predicted")
+    plt.title(f"{name} Confusion Matrix (Threshold={threshold:.4f})")
+    plt.tight_layout()
+    plt.savefig(f"plots/{prefix}confusion_matrix.png")
+    plt.close()
+
     plt.figure(figsize=(8, 6))
-    plt.plot(recall, precision, marker='.', color='orange', label=f'XGBoost (AUPRC = {auprc:.3f})')
-    plt.xlabel('Recall')
-    plt.ylabel('Precision')
-    plt.title('Precision-Recall Curve (XGBoost)')
+    plt.plot(recall, precision, marker=".", color=color, label=f"{name} (AUPRC = {auprc:.4f})")
+    plt.xlabel("Recall")
+    plt.ylabel("Precision")
+    plt.title(f"Precision-Recall Curve ({name})")
     plt.legend()
-    
-    plt.savefig('plots/xgb_pr_curve.png')
-    print("Precision-Recall curve saved to 'plots/xgb_pr_curve.png'")
+    plt.tight_layout()
+    plt.savefig(f"plots/{prefix}pr_curve.png")
+    plt.close()
+    return metrics
+
+
+def evaluate() -> None:
+    X_test = pd.read_csv("data/X_test.csv")
+    y_test = pd.read_csv("data/y_test.csv").squeeze().to_numpy()
+
+    xgb_threshold = 0.5
+    rf_threshold = 0.5
+    if os.path.exists("models/metrics.json"):
+        with open("models/metrics.json", "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        xgb_threshold = float(saved.get("xgboost", {}).get("threshold", 0.5))
+        rf_threshold = float(saved.get("random_forest", {}).get("threshold", 0.5))
+
+    evaluate_model("XGBoost", "models/xgboost_model.pkl", X_test, y_test, xgb_threshold, "xgb_", "Oranges", "orange")
+    if os.path.exists("models/fraud_detection_model.pkl"):
+        evaluate_model("Random Forest", "models/fraud_detection_model.pkl", X_test, y_test, rf_threshold, "", "Blues", "steelblue")
+
 
 if __name__ == "__main__":
     evaluate()

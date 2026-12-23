@@ -2,8 +2,6 @@
 // Type definitions for the Credit Card Fraud Detection System
 // ============================================================
 
-// --- API Request/Response Types ---
-
 export interface TransactionInput {
   Time: number;
   V1: number;
@@ -37,18 +35,32 @@ export interface TransactionInput {
   Amount: number;
 }
 
+export interface ShapItem {
+  feature: string;
+  impact: number;
+}
+
 export interface PredictionResult {
   transaction_id: string;
   fraud_probability: number;
   is_fraud: boolean;
-  risk_level: "low" | "medium" | "high" | "critical";
+  risk_level: RiskLevel;
   threshold: number;
   prediction_time_ms: number;
   confidence: number;
   model: string;
   top_shap_features?: string;
+  top_shap_items?: ShapItem[];
   ai_explanation?: string;
   ai_thought_process?: string;
+  is_live?: boolean;
+}
+
+export interface ConfusionMatrixCounts {
+  tn: number;
+  fp: number;
+  fn: number;
+  tp: number;
 }
 
 export interface ModelMetrics {
@@ -59,23 +71,48 @@ export interface ModelMetrics {
   f1_score: number;
   mcc: number;
   auprc: number;
+  threshold: number;
+  confusion_matrix: ConfusionMatrixCounts;
   training_time: string;
   is_primary: boolean;
+  best_params?: Record<string, number | string>;
+}
+
+export interface AmountFraudBucket {
+  bucket: string;
+  transactions: number;
+  fraud_cases: number;
+  fraud_rate_pct: number;
+}
+
+export interface HourlyVolumePoint {
+  hour: number;
+  label: string;
+  transactions: number;
+  frauds: number;
 }
 
 export interface DatasetInfo {
+  raw_total_transactions: number;
+  duplicates_removed: number;
   total_transactions: number;
   fraud_cases: number;
   valid_transactions: number;
   fraud_percentage: number;
   features: number;
   threshold: number;
+  test_transactions?: number;
+  test_fraud_cases?: number;
+  amount_fraud_rates: AmountFraudBucket[];
+  hourly_volume: HourlyVolumePoint[];
 }
 
 export interface MetricsResponse {
   xgboost: ModelMetrics;
   random_forest: ModelMetrics;
   dataset: DatasetInfo;
+  threshold_note?: string;
+  evaluated_at?: string;
 }
 
 export interface HistoryRecord {
@@ -85,9 +122,21 @@ export interface HistoryRecord {
   prediction: "fraud" | "genuine";
   probability: number;
   status: "blocked" | "approved";
-  risk_level: "low" | "medium" | "high" | "critical";
+  risk_level: RiskLevel;
   threshold: number;
   date: string;
+  ai_explanation?: string | null;
+  feedback_rating?: string | null;
+}
+
+export interface HistorySummary {
+  total: number;
+  fraud: number;
+  genuine: number;
+  high_risk: number;
+  avg_probability: number;
+  max_amount: number;
+  risk_distribution: Record<RiskLevel, number>;
 }
 
 export interface HistoryResponse {
@@ -96,6 +145,7 @@ export interface HistoryResponse {
   page: number;
   per_page: number;
   total_pages: number;
+  summary: HistorySummary;
 }
 
 export interface SampleResponse {
@@ -106,24 +156,12 @@ export interface SampleResponse {
 export interface HealthResponse {
   status: string;
   models_loaded: boolean;
+  scaler_loaded: boolean;
+  gemini_enabled: boolean;
+  model_name: string;
+  threshold: number;
+  sample_count: number;
   timestamp: string;
 }
 
-// --- UI State Types ---
-
 export type RiskLevel = "low" | "medium" | "high" | "critical";
-
-export interface NavItem {
-  title: string;
-  href: string;
-  icon: string;
-  badge?: string;
-}
-
-export interface StatCard {
-  title: string;
-  value: string | number;
-  change?: string;
-  changeType?: "positive" | "negative" | "neutral";
-  icon: string;
-}
